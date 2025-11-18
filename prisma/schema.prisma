@@ -16,19 +16,30 @@ model WisdomSnippet {
   text             String   @db.Text
   sourceType       SourceType
   sourceRef        String?  // reference to teacher/member/external source
-  themeTagsJson    String   @default("[]") @db.Json // array of theme tags
-  toneTagsJson     String   @default("[]") @db.Json // array of tone tags
+  themeTagsJson    String   @default("[]") @db.Json // array of theme tags (legacy, use tags relation)
+  toneTagsJson     String   @default("[]") @db.Json // array of tone tags (legacy, use tags relation)
   lengthCategory   LengthCategory
+  status           SnippetStatus @default(active)
+  viewCount        Int      @default(0) // total views
+  usageCount       Int      @default(0) // total times used
+  createdBy        String?  // user ID who created it
   createdAt        DateTime @default(now())
   updatedAt        DateTime @updatedAt
 
   // Relations
-  scenarioMappings ScenarioSnippetMapping[]
+  scenarioMappings    ScenarioSnippetMapping[]
+  tags                SnippetTagRelation[]
+  versions            SnippetVersion[]
+  collectionItems     CollectionItem[]
+  usageLogs           SnippetUsageLog[]
+  userFavorites       UserFavorite[]
 
   @@index([communityId])
   @@index([sourceType])
   @@index([lengthCategory])
+  @@index([status])
   @@index([createdAt])
+  @@index([usageCount])
 }
 
 // UsageScenario model - defines contexts where snippets are used
@@ -38,13 +49,17 @@ model UsageScenario {
   name                String
   descriptionMarkdown String   @db.Text
   contextHintsJson    String   @default("{}") @db.Json // hints for matching (themes, tones, etc.)
+  isActive            Boolean  @default(true)
+  usageCount          Int      @default(0)
   createdAt           DateTime @default(now())
   updatedAt           DateTime @updatedAt
 
   // Relations
   snippetMappings     ScenarioSnippetMapping[]
+  usageLogs           SnippetUsageLog[]
 
   @@index([key])
+  @@index([isActive])
 }
 
 // ScenarioSnippetMapping - links snippets to scenarios with weights
@@ -65,15 +80,175 @@ model ScenarioSnippetMapping {
   @@index([weight])
 }
 
+// SnippetCollection - curated collections of snippets
+model SnippetCollection {
+  id               String   @id @default(cuid())
+  name             String
+  description      String?  @db.Text
+  communityId      String?  // nullable for global collections
+  isPublic         Boolean  @default(false)
+  isOrdered        Boolean  @default(false) // if true, order matters
+  createdBy        String?  // user ID
+  metadata         String   @default("{}") @db.Json
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  // Relations
+  items            CollectionItem[]
+
+  @@index([communityId])
+  @@index([isPublic])
+  @@index([createdAt])
+}
+
+// CollectionItem - links snippets to collections with optional ordering
+model CollectionItem {
+  id           String   @id @default(cuid())
+  collectionId String
+  snippetId    String
+  order        Int      @default(0) // for ordered collections
+  addedAt      DateTime @default(now())
+
+  // Relations
+  collection   SnippetCollection @relation(fields: [collectionId], references: [id], onDelete: Cascade)
+  snippet      WisdomSnippet     @relation(fields: [snippetId], references: [id], onDelete: Cascade)
+
+  @@unique([collectionId, snippetId])
+  @@index([collectionId])
+  @@index([snippetId])
+  @@index([order])
+}
+
+// SnippetTag - normalized tag system
+model SnippetTag {
+  id            String   @id @default(cuid())
+  name          String   @unique
+  slug          String   @unique
+  category      TagCategory @default(theme)
+  description   String?
+  parentTagId   String?  // for hierarchical tags
+  usageCount    Int      @default(0)
+  createdAt     DateTime @default(now())
+
+  // Relations
+  parentTag     SnippetTag?          @relation("TagHierarchy", fields: [parentTagId], references: [id], onDelete: SetNull)
+  childTags     SnippetTag[]         @relation("TagHierarchy")
+  snippets      SnippetTagRelation[]
+
+  @@index([slug])
+  @@index([category])
+  @@index([parentTagId])
+  @@index([usageCount])
+}
+
+// SnippetTagRelation - many-to-many between snippets and tags
+model SnippetTagRelation {
+  id        String   @id @default(cuid())
+  snippetId String
+  tagId     String
+  addedAt   DateTime @default(now())
+
+  // Relations
+  snippet   WisdomSnippet @relation(fields: [snippetId], references: [id], onDelete: Cascade)
+  tag       SnippetTag    @relation(fields: [tagId], references: [id], onDelete: Cascade)
+
+  @@unique([snippetId, tagId])
+  @@index([snippetId])
+  @@index([tagId])
+}
+
+// SnippetUsageLog - tracks every snippet retrieval
+model SnippetUsageLog {
+  id              String   @id @default(cuid())
+  snippetId       String
+  scenarioId      String?
+  communityId     String?
+  userId          String?  // if known
+  sessionId       String?
+  contextJson     String   @default("{}") @db.Json // additional context
+  userReaction    UserReaction? // optional feedback
+  createdAt       DateTime @default(now())
+
+  // Relations
+  snippet         WisdomSnippet  @relation(fields: [snippetId], references: [id], onDelete: Cascade)
+  scenario        UsageScenario? @relation(fields: [scenarioId], references: [id], onDelete: SetNull)
+
+  @@index([snippetId])
+  @@index([scenarioId])
+  @@index([communityId])
+  @@index([userId])
+  @@index([createdAt])
+}
+
+// SnippetVersion - version history
+model SnippetVersion {
+  id             String   @id @default(cuid())
+  snippetId      String
+  version        Int
+  text           String   @db.Text
+  themeTagsJson  String   @default("[]") @db.Json
+  toneTagsJson   String   @default("[]") @db.Json
+  changeReason   String?
+  changedBy      String?  // user ID
+  createdAt      DateTime @default(now())
+
+  // Relations
+  snippet        WisdomSnippet @relation(fields: [snippetId], references: [id], onDelete: Cascade)
+
+  @@unique([snippetId, version])
+  @@index([snippetId])
+  @@index([createdAt])
+}
+
+// UserFavorite - user's favorite snippets
+model UserFavorite {
+  id         String   @id @default(cuid())
+  userId     String
+  snippetId  String
+  notes      String?  @db.Text
+  createdAt  DateTime @default(now())
+
+  // Relations
+  snippet    WisdomSnippet @relation(fields: [snippetId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, snippetId])
+  @@index([userId])
+  @@index([snippetId])
+}
+
 // Enums
 enum SourceType {
   teacher
   member
   external
+  ai_generated
 }
 
 enum LengthCategory {
   short   // < 100 chars
   medium  // 100-300 chars
   long    // > 300 chars
+}
+
+enum SnippetStatus {
+  active
+  archived
+  draft
+  under_review
+}
+
+enum TagCategory {
+  theme
+  tone
+  occasion
+  audience
+  language
+  custom
+}
+
+enum UserReaction {
+  helpful
+  not_helpful
+  favorite
+  skip
 }
