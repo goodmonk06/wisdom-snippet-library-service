@@ -1,0 +1,79 @@
+// Prisma schema for Wisdom Snippet Library Service
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// WisdomSnippet model - stores short pieces of wisdom
+model WisdomSnippet {
+  id               String   @id @default(cuid())
+  communityId      String?  // nullable for global snippets
+  text             String   @db.Text
+  sourceType       SourceType
+  sourceRef        String?  // reference to teacher/member/external source
+  themeTagsJson    String   @default("[]") @db.Json // array of theme tags
+  toneTagsJson     String   @default("[]") @db.Json // array of tone tags
+  lengthCategory   LengthCategory
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  // Relations
+  scenarioMappings ScenarioSnippetMapping[]
+
+  @@index([communityId])
+  @@index([sourceType])
+  @@index([lengthCategory])
+  @@index([createdAt])
+}
+
+// UsageScenario model - defines contexts where snippets are used
+model UsageScenario {
+  id                  String   @id @default(cuid())
+  key                 String   @unique // e.g., "post-ritual-dm", "daily-reminder"
+  name                String
+  descriptionMarkdown String   @db.Text
+  contextHintsJson    String   @default("{}") @db.Json // hints for matching (themes, tones, etc.)
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+
+  // Relations
+  snippetMappings     ScenarioSnippetMapping[]
+
+  @@index([key])
+}
+
+// ScenarioSnippetMapping - links snippets to scenarios with weights
+model ScenarioSnippetMapping {
+  id               String   @id @default(cuid())
+  usageScenarioId  String
+  snippetId        String
+  weight           Float    @default(1.0) // higher weight = more likely to be selected
+  createdAt        DateTime @default(now())
+
+  // Relations
+  usageScenario    UsageScenario  @relation(fields: [usageScenarioId], references: [id], onDelete: Cascade)
+  snippet          WisdomSnippet  @relation(fields: [snippetId], references: [id], onDelete: Cascade)
+
+  @@unique([usageScenarioId, snippetId])
+  @@index([usageScenarioId])
+  @@index([snippetId])
+  @@index([weight])
+}
+
+// Enums
+enum SourceType {
+  teacher
+  member
+  external
+}
+
+enum LengthCategory {
+  short   // < 100 chars
+  medium  // 100-300 chars
+  long    // > 300 chars
+}
